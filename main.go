@@ -378,25 +378,26 @@ type cost struct {
 	CacheWrite float64 `json:"cacheWrite"`
 }
 
-type settings struct {
-	LastChangelogVersion string `json:"lastChangelogVersion,omitempty"`
-	DefaultProvider      string `json:"defaultProvider"`
-	DefaultModel         string `json:"defaultModel"`
-	EditorPaddingX       int    `json:"editorPaddingX,omitempty"`
-}
-
+// configurePi writes the chuck provider into models.json and points
+// settings.json at it. Both files are edited as raw JSON maps rather
+// than fixed structs, so fields pi itself writes but chuckpi doesn't
+// know about (settings.json's theme, packages, etc.; any future
+// models.json top-level key) survive the round-trip untouched instead
+// of being silently dropped.
 func configurePi(modelDetails modelDetails, key string) error {
 	home, _ := os.UserHomeDir()
 	piDir := filepath.Join(home, ".pi", "agent")
 
-	// Load and update models.json, preserving other providers
+	// models.json: merge the chuck provider into providers, preserving
+	// other providers and any other top-level key.
 	modelsPath := filepath.Join(piDir, "models.json")
-	var cfg modelsConfig
+	modelsRaw := map[string]json.RawMessage{}
 	if data, err := os.ReadFile(modelsPath); err == nil {
-		json.Unmarshal(data, &cfg)
+		json.Unmarshal(data, &modelsRaw)
 	}
-	if cfg.Providers == nil {
-		cfg.Providers = make(map[string]provider)
+	providers := map[string]provider{}
+	if raw, ok := modelsRaw["providers"]; ok {
+		json.Unmarshal(raw, &providers)
 	}
 
 	// Build model name with optional tags
@@ -406,7 +407,7 @@ func configurePi(modelDetails modelDetails, key string) error {
 		modelName = modelName + " [" + tags + "]"
 	}
 
-	cfg.Providers["chuck"] = provider{
+	providers["chuck"] = provider{
 		BaseURL:    baseURL + "/v1",
 		API:        "openai-completions",
 		APIKey:     key,
@@ -424,19 +425,25 @@ func configurePi(modelDetails modelDetails, key string) error {
 			ContextWindow: modelDetails.ContextWindow,
 		}},
 	}
-	if err := writeJSON(modelsPath, cfg); err != nil {
+	providersJSON, err := json.Marshal(providers)
+	if err != nil {
+		return fmt.Errorf("models.json: %w", err)
+	}
+	modelsRaw["providers"] = providersJSON
+	if err := writeJSON(modelsPath, modelsRaw); err != nil {
 		return fmt.Errorf("models.json: %w", err)
 	}
 
-	// Load and update settings.json
+	// settings.json: only touch defaultProvider/defaultModel, leave
+	// every other key (theme, packages, editorPaddingX, ...) as-is.
 	settingsPath := filepath.Join(piDir, "settings.json")
-	var s settings
+	settingsRaw := map[string]json.RawMessage{}
 	if data, err := os.ReadFile(settingsPath); err == nil {
-		json.Unmarshal(data, &s)
+		json.Unmarshal(data, &settingsRaw)
 	}
-	s.DefaultProvider = "chuck"
-	s.DefaultModel = modelDetails.ID
-	if err := writeJSON(settingsPath, s); err != nil {
+	settingsRaw["defaultProvider"], _ = json.Marshal("chuck")
+	settingsRaw["defaultModel"], _ = json.Marshal(modelDetails.ID)
+	if err := writeJSON(settingsPath, settingsRaw); err != nil {
 		return fmt.Errorf("settings.json: %w", err)
 	}
 
@@ -452,10 +459,6 @@ func writeJSON(path string, v any) error {
 }
 
 // pi agent config types
-
-type modelsConfig struct {
-	Providers map[string]provider `json:"providers"`
-}
 
 type provider struct {
 	BaseURL    string  `json:"baseUrl"`

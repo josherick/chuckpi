@@ -12,7 +12,8 @@ FROM node:24-bookworm-slim
 ARG PI_VERSION=latest
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash ca-certificates curl git gosu iptables procps ripgrep \
-        python3 \
+        python3 fd-find jq \
+    && ln -s "$(which fdfind)" /usr/local/bin/fd \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}" prettier
 

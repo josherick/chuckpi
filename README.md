@@ -58,7 +58,7 @@ left running unattended with full tool access:
   repo on first use and rebuilt whenever the host's pi version changes.
   Set `CHUCKPI_REPO` if the checkout is not at `~/code/chuckpi`.
 - Docker Desktop is started automatically if the daemon is down.
-- The image includes python3, node/npm/npx, git, ripgrep, and a
+- The image includes python3, node/npm/npx, git, ripgrep, fd, jq, and a
   globally-installed `prettier` (so `npx prettier` resolves offline —
   `npx <anything else>` will fail since egress is locked to chuck, no
   npm registry access).

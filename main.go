@@ -21,8 +21,13 @@ const (
 )
 
 var (
-	baseURL = defaultBaseURL
-	modelID string
+	baseURL       = defaultBaseURL
+	modelID       string
+	dockerMode    bool
+	dockerRebuild bool
+	viewMode      bool
+	copyPaths     []string
+	mountPaths    []string
 )
 
 func main() {
@@ -46,17 +51,56 @@ func main() {
 				}
 				continue
 			}
+			if arg == "-docker" || arg == "--docker" {
+				dockerMode = true
+				continue
+			}
+			if arg == "-view" || arg == "--view" {
+				viewMode = true
+				continue
+			}
+			if arg == "-docker-rebuild" || arg == "--docker-rebuild" {
+				dockerMode = true
+				dockerRebuild = true
+				continue
+			}
+			if arg == "-copy" || arg == "--copy" {
+				if i+1 < len(os.Args) {
+					copyPaths = append(copyPaths, os.Args[i+1])
+					i++
+				}
+				continue
+			}
+			if arg == "-mount" || arg == "--mount" {
+				if i+1 < len(os.Args) {
+					mountPaths = append(mountPaths, os.Args[i+1])
+					i++
+				}
+				continue
+			}
 		}
 		remaining = append(remaining, arg)
 	}
 
-	// If --help is passed, skip wake/model selection and just run pi
+	// If --help is passed, print chuckpi's own help, skip wake/model
+	// selection, and let pi append its help below.
 	skipSetup := false
 	for _, arg := range remaining {
-		if arg == "--help" || arg == "-help" {
+		if arg == "--help" || arg == "-help" || arg == "-h" {
 			skipSetup = true
 			break
 		}
+	}
+
+	if skipSetup {
+		printChuckpiHelp()
+	} else if viewMode {
+		runView() // never returns
+	} else if dockerMode {
+		runDocker(remaining) // never returns
+	} else if len(copyPaths) > 0 || len(mountPaths) > 0 {
+		fmt.Fprintln(os.Stderr, "error: --copy/--mount require --docker")
+		os.Exit(1)
 	}
 
 	if !skipSetup {
@@ -131,6 +175,46 @@ func main() {
 		fmt.Fprintln(os.Stderr, "failed to exec pi:", err)
 		os.Exit(1)
 	}
+}
+
+func printChuckpiHelp() {
+	fmt.Print(`chuckpi — pi wired to chuck (llama-server behind llm.sherick.me)
+
+Wakes chuck if it is suspended, configures the chuck provider for pi,
+then runs pi with all remaining arguments. Requires LLM_API_KEY.
+
+chuckpi flags (everything else is passed through to pi):
+  --base-url URL     chuck endpoint (default ` + defaultBaseURL + `)
+  --model ID         model to use (skips the interactive picker)
+  --docker           run everything in a throwaway container whose
+                     network egress is firewalled to chuck only —
+                     safe for long unattended runs
+  --mount DIR        bind-mount a directory read-write into the sandbox
+                     at /workspace/<name>; the agent works on your real
+                     files but cannot reach anything outside the
+                     directory (repeatable; requires --docker)
+  --copy PATH        copy a file/dir into the sandbox workspace instead,
+                     leaving the original untouchable; @file attachments
+                     are copied in automatically
+                     (repeatable; requires --docker)
+  --docker-rebuild   force a rebuild of the sandbox image (normally
+                     rebuilt automatically when pi is upgraded)
+  --view             browse past sandbox runs and open a session
+                     transcript in pi
+
+environment:
+  LLM_API_KEY        bearer token for chuck (required)
+  CHUCKPI_REPO       chuckpi checkout used to build the sandbox image
+                     (default ~/code/chuckpi)
+  CHUCKPI_SHELL=1    with --docker: open a bash shell inside the
+                     sandbox instead of running pi
+
+Sandbox runs keep their workspace and pi session history in
+~/.chuckpi/runs/<timestamp>/. See ~/code/chuckpi/README.md for details.
+
+──────────────────────── pi help follows ────────────────────────
+
+`)
 }
 
 // spinUntil shows a spinner while polling fn every pollInterval until it

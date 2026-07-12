@@ -12,8 +12,13 @@ FROM node:24-bookworm-slim
 ARG PI_VERSION=latest
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash ca-certificates curl git gosu iptables procps ripgrep \
+        python3 \
     && rm -rf /var/lib/apt/lists/*
-RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
+RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}" prettier
+
+# Egress is locked to chuck only (see entrypoint.sh), so `npx <pkg>`
+# can't fetch anything at runtime — prettier is installed globally
+# above specifically so `npx prettier` resolves locally offline.
 
 # Non-root user the agent runs as; the entrypoint drops to it after
 # installing the firewall. (Replaces the base image's uid-1000 user.)

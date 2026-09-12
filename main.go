@@ -160,6 +160,16 @@ func main() {
 		// Use model.ID for display (comparable), store full modelDetails
 		selected := modelID
 		if selected == "" {
+			// Default the picker to whatever pi is currently configured with
+			// (the last model chuckpi wrote), not the alphabetical first entry.
+			if cur := currentPiDefaultModel(); cur != "" {
+				for _, m := range models {
+					if m.ID == cur {
+						selected = cur
+						break
+					}
+				}
+			}
 			if len(models) == 1 {
 				selected = models[0].ID
 			} else {
@@ -178,8 +188,14 @@ func main() {
 			}
 		}
 
-		// Get the full model details for the selected ID
+		// Get the full model details for the selected ID. Without this check a
+		// stale --model name would silently configure pi with a model the
+		// server no longer serves, and every completion would 404.
 		selectedModel := modelsByID(selected)
+		if selectedModel.ID == "" {
+			fmt.Fprintf(os.Stderr, "model %q not found on %s — run without --model to pick from the available models\n", selected, baseURL)
+			os.Exit(1)
+		}
 		if err := configurePi(selectedModel, key); err != nil {
 			fmt.Fprintln(os.Stderr, "failed to configure pi:", err)
 			os.Exit(1)
@@ -521,11 +537,10 @@ type fullModel struct {
 		OutputModalities []string `json:"output_modalities"`
 	} `json:"architecture"`
 	Meta struct {
-		NCTX      int `json:"n_ctx"`
-		NParam    int `json:"n_params"`
-		Size      int `json:"size"`
-		VocabType int `json:"vocab_type"`
-		NVocab    int `json:"n_vocab"`
+		// Only decode what we use; other meta fields have changed types
+		// across llama.cpp versions (e.g. vocab_type int -> bool in b10920),
+		// and unknown fields are ignored by encoding/json.
+		NCTX int `json:"n_ctx"`
 	} `json:"meta,omitempty"`
 	Status struct {
 		Value string   `json:"value"`
@@ -538,6 +553,26 @@ var allModels map[string]modelDetails
 
 func init() {
 	allModels = make(map[string]modelDetails)
+}
+
+// currentPiDefaultModel returns the model pi is currently configured to use
+// (~/.pi/agent/settings.json defaultModel), or "" if unset or unreadable.
+func currentPiDefaultModel() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".pi", "agent", "settings.json"))
+	if err != nil {
+		return ""
+	}
+	var s struct {
+		DefaultModel string `json:"defaultModel"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return ""
+	}
+	return s.DefaultModel
 }
 
 type cost struct {

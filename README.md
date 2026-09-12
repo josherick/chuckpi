@@ -6,7 +6,7 @@ wakes chuck if it is suspended, writes the `chuck` provider into
 `~/.pi/agent/`, then execs `pi` with all remaining arguments.
 
 ```
-LLM_API_KEY=... chuckpi --model 'Qwen3.6-27B-UD-Q6_K_XL' -p "hello"
+LLM_API_KEY=... chuckpi --model 'Qwen3.8-27B-UD-Q6_K_XL' -p "hello"
 ```
 
 ## Flags (everything else is passed through to pi)
@@ -70,7 +70,7 @@ export BRAVE_API_KEY=your-key-here
 then `source ~/.zshrc` (or open a new shell) so it's picked up.
 
 ```
-chuckpi --brave-search --model 'Qwen3.6-27B-UD-Q6_K_XL' -p "what's new in the pi coding agent?"
+chuckpi --brave-search --model 'Qwen3.8-27B-UD-Q6_K_XL' -p "what's new in the pi coding agent?"
 ```
 
 Under `--docker`, the sandbox's egress is normally locked to chuck's IP
@@ -146,7 +146,7 @@ left running unattended with full tool access:
 Typical unattended run:
 
 ```
-chuckpi --docker --model 'Qwen3.6-27B-UD-Q6_K_XL' \
+chuckpi --docker --model 'Qwen3.8-27B-UD-Q6_K_XL' \
   --mount ~/code/someproject \
   -xt ask_question \
   -p "Fix the failing tests in someproject and write a summary to RESULT.md"

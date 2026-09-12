@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +27,9 @@ var (
 	dockerMode    bool
 	dockerRebuild bool
 	viewMode      bool
+	noWake        bool
+	braveSearch   bool
+	braveUnsafe   bool
 	copyPaths     []string
 	mountPaths    []string
 )
@@ -59,6 +63,19 @@ func main() {
 				viewMode = true
 				continue
 			}
+			if arg == "-no-wake" || arg == "--no-wake" {
+				noWake = true
+				continue
+			}
+			if arg == "-brave-search" || arg == "--brave-search" {
+				braveSearch = true
+				continue
+			}
+			if arg == "-brave-search-unsafe" || arg == "--brave-search-unsafe" {
+				braveSearch = true
+				braveUnsafe = true
+				continue
+			}
 			if arg == "-docker-rebuild" || arg == "--docker-rebuild" {
 				dockerMode = true
 				dockerRebuild = true
@@ -90,6 +107,11 @@ func main() {
 			skipSetup = true
 			break
 		}
+	}
+
+	if braveSearch && dockerMode && !braveUnsafe {
+		fmt.Fprintln(os.Stderr, "error: --brave-search needs --brave-search-unsafe to run under --docker — it opens general web egress (DNS + HTTP/HTTPS to any host) instead of the chuck-only lockdown. Filesystem isolation is unaffected.")
+		os.Exit(1)
 	}
 
 	if skipSetup {
@@ -162,6 +184,34 @@ func main() {
 			fmt.Fprintln(os.Stderr, "failed to configure pi:", err)
 			os.Exit(1)
 		}
+
+		patchLoopGuardConfig()
+	}
+
+	if braveSearch && !skipSetup {
+		ext, err := braveSearchExtensionPath()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+		remaining = append(remaining, "-e", ext)
+	}
+
+	if os.Getenv("CHUCKPI_NO_WAKE") != "" {
+		noWake = true
+	}
+
+	// Load the wake-on-send extension so chuck is woken automatically if it
+	// suspends mid-session (see extensions/chuck-wake). Skipped for --help
+	// and when disabled with --no-wake.
+	env := os.Environ()
+	if !skipSetup && !noWake {
+		if ext, err := chuckWakeExtensionPath(); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: wake-on-send disabled:", err)
+		} else {
+			remaining = append(remaining, "-e", ext)
+			env = append(env, "CHUCKPI_BASE_URL="+baseURL)
+		}
 	}
 
 	// Exec pi (runs for both skipSetup and normal paths)
@@ -171,7 +221,7 @@ func main() {
 		os.Exit(1)
 	}
 	args := append([]string{"pi"}, remaining...)
-	if err := syscall.Exec(pi, args, os.Environ()); err != nil {
+	if err := syscall.Exec(pi, args, env); err != nil {
 		fmt.Fprintln(os.Stderr, "failed to exec pi:", err)
 		os.Exit(1)
 	}
@@ -197,10 +247,24 @@ chuckpi flags (everything else is passed through to pi):
                      leaving the original untouchable; @file attachments
                      are copied in automatically
                      (repeatable; requires --docker)
+  --no-wake          disable the wake-on-send extension for this run
+                     (normally chuck is auto-woken whenever you send a
+                     message and it has suspended mid-session)
   --docker-rebuild   force a rebuild of the sandbox image (normally
                      rebuilt automatically when pi is upgraded)
   --view             browse past sandbox runs and open a session
                      transcript in pi
+  --brave-search     enable the pi-brave-search extension for this run
+                     (web search + page content fetch via Brave Search
+                     API; disabled by default). Requires BRAVE_API_KEY.
+                     Not available under --docker on its own — see
+                     --brave-search-unsafe.
+  --brave-search-unsafe
+                     like --brave-search, but also works under --docker:
+                     trades the chuck-only egress lockdown for general
+                     web egress (DNS + HTTP/HTTPS to any host) so the
+                     extension can actually reach search results.
+                     Filesystem isolation (--mount/--copy) is unaffected.
 
 environment:
   LLM_API_KEY        bearer token for chuck (required)
@@ -208,6 +272,8 @@ environment:
                      (default ~/code/chuckpi)
   CHUCKPI_SHELL=1    with --docker: open a bash shell inside the
                      sandbox instead of running pi
+  CHUCKPI_NO_WAKE    if set, disables the wake-on-send extension
+                     (same as --no-wake)
 
 Sandbox runs keep their workspace and pi session history in
 ~/.chuckpi/runs/<timestamp>/. See ~/code/chuckpi/README.md for details.
@@ -215,6 +281,109 @@ Sandbox runs keep their workspace and pi session history in
 ──────────────────────── pi help follows ────────────────────────
 
 `)
+}
+
+// chuckWakeExtensionPath resolves the on-disk entry point of the bundled
+// chuck-wake extension (extensions/chuck-wake/index.ts), which pi loads via
+// -e to wake chuck on message-send when it has suspended mid-session. It is
+// checked into the chuckpi repo rather than installed as an npm package, so
+// look for it relative to the repo (CHUCKPI_REPO or ~/code/chuckpi), the
+// docker image's install path, and the running binary's directory.
+func chuckWakeExtensionPath() (string, error) {
+	const rel = "extensions/chuck-wake/index.ts"
+	var candidates []string
+	if repo := os.Getenv("CHUCKPI_REPO"); repo != "" {
+		candidates = append(candidates, filepath.Join(repo, rel))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, "code", "chuckpi", rel))
+	}
+	// Install path baked into the docker sandbox image (see Dockerfile).
+	candidates = append(candidates, filepath.Join("/usr/local/share/chuckpi", rel))
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), rel))
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("chuck-wake extension not found (looked in: %s) — set CHUCKPI_REPO", strings.Join(candidates, ", "))
+}
+
+// braveSearchExtensionPath resolves the on-disk entry point of the
+// pi-brave-search extension (installed via `pi install npm:pi-brave-search`
+// but disabled by default in settings.json's packages list) so it can be
+// loaded explicitly with pi's `-e` flag for this run only.
+func braveSearchExtensionPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	pkgDir := filepath.Join(home, ".pi", "agent", "npm", "node_modules", "pi-brave-search")
+
+	data, err := os.ReadFile(filepath.Join(pkgDir, "package.json"))
+	if err != nil {
+		return "", fmt.Errorf("pi-brave-search not installed (%w) — run: pi install npm:pi-brave-search", err)
+	}
+
+	var pkg struct {
+		Pi struct {
+			Extensions []string `json:"extensions"`
+		} `json:"pi"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return "", fmt.Errorf("pi-brave-search package.json: %w", err)
+	}
+	if len(pkg.Pi.Extensions) == 0 {
+		return "", fmt.Errorf("pi-brave-search package.json has no pi.extensions entry")
+	}
+
+	ext := filepath.Join(pkgDir, pkg.Pi.Extensions[0])
+	if _, err := os.Stat(ext); err != nil {
+		return "", fmt.Errorf("pi-brave-search extension file missing: %w", err)
+	}
+	return ext, nil
+}
+
+// loopGuardOverrides are DEFAULT_CONFIG field values chuckpi enforces on
+// the loop-guard extension (github.com/isr4el-silv4/loop-guard) every run.
+// The extension has no config-file override mechanism — only a hardcoded
+// DEFAULT_CONFIG in config.ts and an in-session /loop-guard command — so
+// hand-editing config.ts doesn't survive the package being reinstalled/
+// updated. Patching it here means it's re-applied on every run instead.
+var loopGuardOverrides = map[string]int{
+	"resultStagnationThreshold": 10,
+	"blockAfter":                5,
+	"blockBeforeTerminate":      10,
+}
+
+// patchLoopGuardConfig rewrites loopGuardOverrides into the installed
+// loop-guard extension's DEFAULT_CONFIG. No-op if the extension isn't
+// installed; a write failure is reported but not fatal since it's an
+// enhancement, not something chuckpi depends on to run.
+func patchLoopGuardConfig() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	path := filepath.Join(home, ".pi", "agent", "npm", "node_modules", "@isr4el-silv4", "loop-guard", "config.ts")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return // extension not installed
+	}
+
+	patched := string(data)
+	for field, want := range loopGuardOverrides {
+		re := regexp.MustCompile(`(?m)^(\s*` + field + `:\s*)\d+(,?\s*)$`)
+		patched = re.ReplaceAllString(patched, fmt.Sprintf("${1}%d${2}", want))
+	}
+
+	if patched != string(data) {
+		if err := os.WriteFile(path, []byte(patched), 0644); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: failed to patch loop-guard config:", err)
+		}
+	}
 }
 
 // spinUntil shows a spinner while polling fn every pollInterval until it

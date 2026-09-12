@@ -34,5 +34,9 @@ COPY --from=build /out/chuckpi /usr/local/bin/chuckpi
 COPY entrypoint.sh /usr/local/bin/chuckpi-entrypoint
 RUN chmod 755 /usr/local/bin/chuckpi-entrypoint
 
+# Bundled pi extensions loaded via -e at runtime (e.g. chuck-wake, the
+# wake-on-send extension). chuckWakeExtensionPath() in main.go looks here.
+COPY extensions/ /usr/local/share/chuckpi/extensions/
+
 WORKDIR /workspace
 ENTRYPOINT ["chuckpi-entrypoint"]

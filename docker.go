@@ -99,7 +99,6 @@ func runDocker(remaining []string) {
 		"--name", "chuckpi-" + filepath.Base(runDir),
 		"--cap-add=NET_ADMIN",
 		"--security-opt", "no-new-privileges:true",
-		"--dns", "127.0.0.1",
 		"-e", "LLM_API_KEY",
 		"-e", "CHUCKPI_SHELL",
 		"-e", "CHUCKPI_ALLOW_IP=" + ip,
@@ -108,6 +107,17 @@ func runDocker(remaining []string) {
 		"-v", ws + ":" + containerWorkdir,
 		"-v", sess + ":" + containerSessions,
 		"-w", containerWorkdir,
+	}
+	if braveUnsafe {
+		// brave-search needs to resolve and reach arbitrary web hosts, so
+		// swap the single-endpoint DNS/egress lockdown for general web
+		// access (see entrypoint.sh CHUCKPI_ALLOW_WEB). Filesystem
+		// isolation (mounts/copies) is unaffected.
+		dockerArgs = append(dockerArgs, "-e", "CHUCKPI_ALLOW_WEB=1",
+			"-e", "BRAVE_API_KEY", "-e", "BRAVE_API_KEY_PAID", "-e", "BRAVE_API_KEY_AI_GROUNDING")
+		fmt.Println("  egress    → chuck + general web (brave-search unsafe mode)")
+	} else {
+		dockerArgs = append(dockerArgs, "--dns", "127.0.0.1")
 	}
 	dockerArgs = append(dockerArgs, mountArgs...)
 	dockerArgs = append(dockerArgs, piConfigArgs...)
@@ -120,6 +130,14 @@ func runDocker(remaining []string) {
 	dockerArgs = append(dockerArgs, tag, "--base-url", baseURL)
 	if modelID != "" {
 		dockerArgs = append(dockerArgs, "--model", modelID)
+	}
+	if braveUnsafe {
+		dockerArgs = append(dockerArgs, "--brave-search-unsafe")
+	}
+	if noWake {
+		// --no-wake was stripped from `remaining` by the flag parser, so
+		// re-add it explicitly for the in-container chuckpi run.
+		dockerArgs = append(dockerArgs, "--no-wake")
 	}
 	dockerArgs = append(dockerArgs, args...)
 

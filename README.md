@@ -17,9 +17,85 @@ LLM_API_KEY=... chuckpi --model 'Qwen3.6-27B-UD-Q6_K_XL' -p "hello"
 - `--mount DIR` — bind-mount a directory read-write into the sandbox
   (repeatable, requires `--docker`)
 - `--copy PATH` — copy a file/dir into the sandbox workspace (repeatable, requires `--docker`)
+- `--no-wake` — disable the wake-on-send extension for this run (see below)
 - `--docker-rebuild` — force a rebuild of the sandbox image
 - `--view` — browse past sandbox runs and open a transcript in pi
+- `--brave-search` — enable the [pi-brave-search](https://www.npmjs.com/package/pi-brave-search)
+  extension for this run (disabled by default; see below). Not available
+  under `--docker` on its own — use `--brave-search-unsafe`.
+- `--brave-search-unsafe` — like `--brave-search`, but also works under
+  `--docker` by trading the chuck-only egress lockdown for general web
+  egress (see below)
 - `--help` — this list, followed by pi's own help
+
+## Wake on send
+
+chuck auto-suspends when idle, so during a long interactive session you
+can step away, chuck falls asleep, and your next message would hit a
+sleeping server. chuckpi loads the bundled **chuck-wake** extension
+(`extensions/chuck-wake/index.ts`) via pi's `-e` flag on every run: it
+hooks pi's `before_agent_start` event — which pi awaits before starting
+the agent loop — so each time you send a message it first checks
+chuck's `/health` and, if chuck is asleep, sends a wake packet and blocks
+the turn until chuck is back up (mirroring the same wake/poll logic
+chuckpi already does at startup).
+
+It only wakes on demand: no keepalive, no background polling. When chuck
+is already up the hook is a single fast `/health` round-trip. The
+extension reads `CHUCKPI_BASE_URL` (exported by chuckpi) and `LLM_API_KEY`
+from the environment. Disable it for a run with `--no-wake` (or set
+`CHUCKPI_NO_WAKE`). It works under `--docker` too — the extension is baked
+into the sandbox image and the wake endpoint lives on chuck's already-
+allowed IP:port, so no egress change is needed.
+
+## Brave web search
+
+`pi-brave-search` gives the agent web search (`brave_search` tool) and a
+grounded Q&A tool (`brave_grounding`), plus a manual `/ws <query>`
+command. It's installed globally (`~/.pi/agent/settings.json` packages
+list) but disabled by default there — the package entry uses
+`"extensions": []` so plain `pi` never auto-loads it. `--brave-search`
+loads it just for that one chuckpi run via pi's `-e` flag.
+
+Requires `BRAVE_API_KEY` in the environment (get one at
+https://api-dashboard.search.brave.com/app/keys — the free tier is
+fine). Optional: `BRAVE_API_KEY_PAID` for automatic fallback on
+quota/auth errors, `BRAVE_API_KEY_AI_GROUNDING` for the grounding tool.
+Add whichever you use to your shell rc file, e.g. in `~/.zshrc`:
+
+```bash
+export BRAVE_API_KEY=your-key-here
+```
+
+then `source ~/.zshrc` (or open a new shell) so it's picked up.
+
+```
+chuckpi --brave-search --model 'Qwen3.6-27B-UD-Q6_K_XL' -p "what's new in the pi coding agent?"
+```
+
+Under `--docker`, the sandbox's egress is normally locked to chuck's IP
+only (see below), which blocks Brave's API and every page the extension
+would try to fetch. `--brave-search` alone still refuses to run there;
+`--brave-search-unsafe` opens general web egress (DNS + HTTP/HTTPS to
+any host) for that run instead, while filesystem isolation
+(`--mount`/`--copy`) stays exactly as strict as always.
+
+## loop-guard config patch
+
+The [loop-guard](https://www.npmjs.com/package/@isr4el-silv4/loop-guard)
+extension has no config-file override — only a hardcoded
+`DEFAULT_CONFIG` in its `config.ts` and an in-session `/loop-guard
+config` command. Every run, chuckpi rewrites three fields in the
+installed copy (`~/.pi/agent/npm/node_modules/@isr4el-silv4/loop-guard/config.ts`)
+back to our preferred defaults, since a plain hand-edit gets clobbered
+whenever the package is reinstalled/updated:
+
+- `resultStagnationThreshold`: 10
+- `blockAfter`: 5
+- `blockBeforeTerminate`: 10
+
+No-op if the extension isn't installed. See `loopGuardOverrides` in
+`main.go` to change the values.
 
 ## Docker sandbox mode
 
@@ -30,6 +106,10 @@ left running unattended with full tool access:
 - Egress is iptables default-deny; only TCP to the resolved base-url
   IP:port is allowed. The entrypoint verifies the lockdown and refuses
   to run if it fails. DNS is disabled (`--add-host` + `--dns 127.0.0.1`).
+  `--brave-search-unsafe` opts a single run out of this: it adds
+  general TCP 80/443 + DNS egress on top of the chuck allowlist (no
+  lockdown verification in that mode, since it's intentionally open).
+  Filesystem isolation (`--mount`/`--copy`) is unchanged either way.
 - The firewall is installed as root, then chuckpi runs as the non-root
   `agent` user (`no-new-privileges`), which cannot undo it.
 - Two ways to feed it files:
